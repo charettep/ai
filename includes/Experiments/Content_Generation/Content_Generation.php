@@ -9,9 +9,12 @@ declare( strict_types=1 );
 
 namespace WordPress\AI\Experiments\Content_Generation;
 
+use WP_Error;
+use WP_REST_Request;
 use WordPress\AI\Abilities\Content_Generation\Content_Generation as Content_Generation_Ability;
 use WordPress\AI\Abstracts\Abstract_Feature;
 use WordPress\AI\Experiments\Experiment_Category;
+use function WordPress\AI\get_feature_developer_model_config;
 
 // Exit if accessed directly.
 defined( 'ABSPATH' ) || exit;
@@ -51,6 +54,24 @@ class Content_Generation extends Abstract_Feature {
 	private const FORM_ACTION = 'wpai_generate_content';
 
 	/**
+	 * The REST API namespace used by the streaming endpoint.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var string
+	 */
+	private const REST_NAMESPACE = 'wpai/v1';
+
+	/**
+	 * The REST route used by the streaming endpoint.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var string
+	 */
+	private const STREAM_ROUTE = '/content-generation/stream';
+
+	/**
 	 * Allow-listed admin error messages, keyed by error slug.
 	 *
 	 * @since 1.0.0
@@ -84,6 +105,7 @@ class Content_Generation extends Abstract_Feature {
 		add_action( 'wp_abilities_api_init', array( $this, 'register_abilities' ) );
 		add_action( 'admin_menu', array( $this, 'register_admin_pages' ) );
 		add_action( 'admin_post_' . self::FORM_ACTION, array( $this, 'handle_form_submit' ) );
+		add_action( 'rest_api_init', array( $this, 'register_rest_routes' ) );
 	}
 
 	/**
@@ -98,6 +120,23 @@ class Content_Generation extends Abstract_Feature {
 				'label'         => $this->get_label(),
 				'description'   => $this->get_description(),
 				'ability_class' => Content_Generation_Ability::class,
+			)
+		);
+	}
+
+	/**
+	 * Registers the REST route used for streaming content generation.
+	 *
+	 * @since 1.0.0
+	 */
+	public function register_rest_routes(): void {
+		register_rest_route(
+			self::REST_NAMESPACE,
+			self::STREAM_ROUTE,
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'handle_stream_request' ),
+				'permission_callback' => array( $this, 'stream_permission_callback' ),
 			)
 		);
 	}
@@ -191,6 +230,7 @@ class Content_Generation extends Abstract_Feature {
 				'generation_failed' => __( 'Content generation failed. Please try again.', 'ai' ),
 				'input_required'    => __( 'A title or a brief is required to generate content.', 'ai' ),
 				'insert_failed'     => __( 'The generated content could not be saved as a draft.', 'ai' ),
+				'network_timeout'   => __( 'The AI provider request timed out. Try a smaller token budget or try again later.', 'ai' ),
 			);
 		}
 
@@ -241,7 +281,7 @@ class Content_Generation extends Abstract_Feature {
 		$this->maybe_render_notice();
 
 		?>
-		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data">
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data" data-wpai-stream-url="<?php echo esc_url( rest_url( self::REST_NAMESPACE . self::STREAM_ROUTE ) ); ?>" data-wpai-rest-nonce="<?php echo esc_attr( wp_create_nonce( 'wp_rest' ) ); ?>">
 			<input type="hidden" name="action" value="<?php echo esc_attr( self::FORM_ACTION ); ?>" />
 			<input type="hidden" name="post_type" value="<?php echo esc_attr( $post_type ); ?>" />
 			<?php wp_nonce_field( self::FORM_ACTION, 'wpai_nonce' ); ?>
@@ -367,9 +407,391 @@ class Content_Generation extends Abstract_Feature {
 
 			<?php submit_button( __( 'Generate draft', 'ai' ) ); ?>
 		</form>
+		<div id="wpai-generation-stream" style="display:none;margin-top:16px;">
+			<p><strong><?php esc_html_e( 'Generating draft...', 'ai' ); ?></strong></p>
+			<textarea id="wpai-generation-preview" class="large-text code" rows="14" readonly></textarea>
+		</div>
+		<script>
+			( function () {
+				const form = document.querySelector( 'form[data-wpai-stream-url]' );
+				if ( ! form || ! window.fetch || ! window.ReadableStream ) {
+					return;
+				}
+
+				const streamPanel = document.getElementById( 'wpai-generation-stream' );
+				const preview = document.getElementById( 'wpai-generation-preview' );
+				const submit = form.querySelector( '[type="submit"]' );
+
+				const getTextareaValue = function ( name ) {
+					const field = form.querySelector( '[name="' + name + '"]' );
+					return field && 'value' in field ? field.value : '';
+				};
+
+				const getSourceFiles = async function () {
+					const input = form.querySelector( '#wpai-source-files' );
+					if ( ! input || ! input.files ) {
+						return [];
+					}
+
+					return Promise.all(
+						Array.from( input.files ).map( async function ( file ) {
+							return {
+								label: file.name,
+								value: 'Uploaded source file: ' + file.name + '\n\n' + await file.text(),
+							};
+						} )
+					);
+				};
+
+				const buildPayload = async function () {
+					return {
+						post_type: getTextareaValue( 'post_type' ) || 'post',
+						title: getTextareaValue( 'title' ),
+						prompt: getTextareaValue( 'prompt' ),
+						keywords: getTextareaValue( 'keywords' ),
+						tone: getTextareaValue( 'tone' ),
+						target_length: getTextareaValue( 'target_length' ),
+						language: getTextareaValue( 'language' ),
+						system_instruction: getTextareaValue( 'system_instruction' ),
+						sources: getTextareaValue( 'sources' ),
+						source_file_texts: await getSourceFiles(),
+						max_output_tokens: getTextareaValue( 'max_output_tokens' ),
+						max_thinking_tokens: getTextareaValue( 'max_thinking_tokens' ),
+						temperature: getTextareaValue( 'temperature' ),
+						thinking_effort: getTextareaValue( 'thinking_effort' ),
+					};
+				};
+
+				const appendEvent = function ( event ) {
+					if ( ! event || ! event.type ) {
+						return;
+					}
+
+					if ( 'delta' === event.type && preview ) {
+						preview.value += event.delta || '';
+						preview.scrollTop = preview.scrollHeight;
+						return;
+					}
+
+					if ( 'completed' === event.type && event.edit_url ) {
+						window.location.href = event.edit_url;
+					}
+				};
+
+				form.addEventListener( 'submit', async function ( event ) {
+					event.preventDefault();
+
+					if ( submit ) {
+						submit.disabled = true;
+					}
+
+					if ( streamPanel ) {
+						streamPanel.style.display = '';
+					}
+
+					if ( preview ) {
+						preview.value = '';
+					}
+
+					try {
+						const response = await fetch( form.dataset.wpaiStreamUrl, {
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								'X-WP-Nonce': form.dataset.wpaiRestNonce,
+							},
+							body: JSON.stringify( await buildPayload() ),
+						} );
+
+						if ( ! response.ok || ! response.body ) {
+							throw new Error( 'Request failed.' );
+						}
+
+						const reader = response.body.getReader();
+						const decoder = new TextDecoder();
+						let buffer = '';
+
+						while ( true ) {
+							const result = await reader.read();
+							if ( result.done ) {
+								break;
+							}
+
+							buffer += decoder.decode( result.value, { stream: true } );
+							let split = buffer.split( '\n' );
+							buffer = split.pop() || '';
+
+							split.forEach( function ( line ) {
+								const trimmed = line.trim();
+								if ( ! trimmed ) {
+									return;
+								}
+
+								appendEvent( JSON.parse( trimmed ) );
+							} );
+						}
+
+						if ( buffer.trim() ) {
+							appendEvent( JSON.parse( buffer ) );
+						}
+					} catch ( error ) {
+						window.location.href = <?php echo wp_json_encode( add_query_arg( 'wpai_error', 'generation_failed', $this->form_url( $post_type ) ) ); ?>;
+					} finally {
+						if ( submit ) {
+							submit.disabled = false;
+						}
+					}
+				} );
+			}() );
+		</script>
 		<?php
 
 		echo '</div>';
+	}
+
+	/**
+	 * Checks whether the current user may stream content generation.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request REST request.
+	 * @return bool|\WP_Error True if permitted or WP_Error if not.
+	 */
+	public function stream_permission_callback( WP_REST_Request $request ) {
+		$post_type = 'page' === $request->get_param( 'post_type' ) ? 'page' : 'post';
+
+		if ( $this->current_user_can_generate( $post_type ) ) {
+			return true;
+		}
+
+		return new WP_Error(
+			'rest_forbidden',
+			esc_html__( 'You do not have permission to generate content.', 'ai' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
+	 * Builds the normalized stream input from the REST request.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request REST request.
+	 * @return array<string, mixed> Normalized input for the ability.
+	 */
+	private function build_stream_input( WP_REST_Request $request ): array {
+		$post_type = 'page' === $request->get_param( 'post_type' ) ? 'page' : 'post';
+
+		$sources = $this->parse_sources_from_textarea( (string) $request->get_param( 'sources' ) );
+		$source_file_texts = $request->get_param( 'source_file_texts' );
+
+		if ( is_array( $source_file_texts ) ) {
+			foreach ( $source_file_texts as $source ) {
+				if ( ! is_array( $source ) ) {
+					continue;
+				}
+
+				$value = isset( $source['value'] ) ? sanitize_textarea_field( (string) $source['value'] ) : '';
+				if ( '' === trim( $value ) ) {
+					continue;
+				}
+
+				$sources[] = array(
+					'type'  => 'text',
+					'value' => $value,
+					'label' => isset( $source['label'] ) ? sanitize_text_field( (string) $source['label'] ) : '',
+				);
+			}
+		}
+
+		$keywords = array();
+		$raw_keywords = (string) $request->get_param( 'keywords' );
+		if ( '' !== trim( $raw_keywords ) ) {
+			foreach ( explode( ',', $raw_keywords ) as $keyword ) {
+				$keyword = trim( $keyword );
+				if ( '' !== $keyword ) {
+					$keywords[] = $keyword;
+				}
+			}
+		}
+
+		return array(
+			'title'               => (string) $request->get_param( 'title' ),
+			'prompt'              => (string) $request->get_param( 'prompt' ),
+			'keywords'            => $keywords,
+			'tone'                => (string) $request->get_param( 'tone' ),
+			'target_length'       => (int) $request->get_param( 'target_length' ),
+			'language'            => (string) $request->get_param( 'language' ),
+			'system_instruction'  => (string) $request->get_param( 'system_instruction' ),
+			'max_output_tokens'   => (int) $request->get_param( 'max_output_tokens' ),
+			'max_thinking_tokens' => (int) $request->get_param( 'max_thinking_tokens' ),
+			'temperature'         => (float) $request->get_param( 'temperature' ),
+			'thinking_effort'     => (string) $request->get_param( 'thinking_effort' ),
+			'sources'             => $sources,
+			'post_type'           => $post_type,
+		);
+	}
+
+	/**
+	 * Sends stream-friendly headers for a JSON line response.
+	 *
+	 * @since 1.0.0
+	 */
+	private function send_stream_headers(): void {
+		if ( headers_sent() ) {
+			return;
+		}
+
+		nocache_headers();
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'Cache-Control: no-cache, no-transform' );
+		header( 'X-Accel-Buffering: no' );
+
+		while ( ob_get_level() > 0 ) {
+			ob_end_flush();
+		}
+	}
+
+	/**
+	 * Emits a single newline-delimited JSON stream event.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param array<string, mixed> $event Stream event.
+	 */
+	public function send_stream_event( array $event ): void {
+		echo wp_json_encode( $event, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
+
+		if ( function_exists( 'ob_flush' ) ) {
+			@ob_flush(); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Output buffering flush is best-effort for streaming.
+		}
+
+		flush();
+	}
+
+	/**
+	 * Handles the streaming OpenAI generation request.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param WP_REST_Request $request REST request.
+	 * @return array<string, mixed>|WP_Error A REST error on early failure, otherwise streamed output is emitted and the request exits.
+	 */
+	public function handle_stream_request( WP_REST_Request $request ) {
+		$model_config = get_feature_developer_model_config( self::get_id() );
+		if ( 'openai' !== $model_config['provider'] ) {
+			return new WP_Error(
+				'openai_streaming_required',
+				esc_html__( 'Streaming content generation currently supports OpenAI models only.', 'ai' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		$ability = wp_get_ability( 'ai/' . $this->get_id() );
+		if ( ! $ability || ! method_exists( $ability, 'prepare_generation_request' ) ) {
+			return new WP_Error(
+				'ability_unavailable',
+				esc_html__( 'The content generation ability is unavailable.', 'ai' ),
+				array( 'status' => 500 )
+			);
+		}
+
+		$input    = $this->build_stream_input( $request );
+		$prepared = $ability->prepare_generation_request( $input );
+
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
+
+		ignore_user_abort( true );
+		if ( function_exists( 'set_time_limit' ) ) {
+			set_time_limit( 0 );
+		}
+
+		$this->send_stream_headers();
+		$this->send_stream_event( array( 'type' => 'started' ) );
+
+		$api_key = $this->get_openai_api_key();
+		$client  = new OpenAI_Response_Stream_Client();
+		$content = $client->stream(
+			$api_key,
+			$model_config['model'],
+			$prepared['prompt'],
+			$prepared['system_instruction'],
+			$prepared['data'],
+			array( $this, 'send_stream_event' )
+		);
+
+		if ( is_wp_error( $content ) ) {
+			$this->send_stream_event(
+				array(
+					'type'    => 'error',
+					'message' => $content->get_error_message(),
+				)
+			);
+			exit;
+		}
+
+		$generated = wp_kses_post( trim( (string) $content ) );
+		if ( '' === $generated ) {
+			$this->send_stream_event(
+				array(
+					'type'    => 'error',
+					'message' => __( 'No content was generated.', 'ai' ),
+				)
+			);
+			exit;
+		}
+
+		$new_id = wp_insert_post(
+			array(
+				'post_title'   => $prepared['data']['title'],
+				'post_content' => $generated,
+				'post_type'    => $prepared['data']['post_type'],
+				'post_status'  => 'draft',
+			),
+			true
+		);
+
+		if ( is_wp_error( $new_id ) || ! $new_id ) {
+			$this->send_stream_event(
+				array(
+					'type'    => 'error',
+					'message' => __( 'The generated content could not be saved as a draft.', 'ai' ),
+				)
+			);
+			exit;
+		}
+
+		$this->send_stream_event(
+			array(
+				'type'     => 'completed',
+				'post_id'  => (int) $new_id,
+				'edit_url' => admin_url( 'post.php?post=' . $new_id . '&action=edit' ),
+			)
+		);
+		exit;
+	}
+
+	/**
+	 * Returns the OpenAI API key from the configured connector or env var.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @return string The API key, if available.
+	 */
+	private function get_openai_api_key(): string {
+		$api_key = (string) get_option( 'connectors_ai_openai_api_key', '' );
+		if ( '' !== trim( $api_key ) ) {
+			return $api_key;
+		}
+
+		$env_key = getenv( 'OPENAI_API_KEY' );
+		if ( false !== $env_key && is_string( $env_key ) ) {
+			return trim( $env_key );
+		}
+
+		return '';
 	}
 
 	/**
@@ -448,6 +870,8 @@ class Content_Generation extends Abstract_Feature {
 
 			if ( 'unsupported_model' === $error_code ) {
 				$notice = 'no_connector';
+			} elseif ( 'prompt_network_error' === $error_code ) {
+				$notice = 'network_timeout';
 			} elseif ( 'input_required' === $error_code ) {
 				$notice = 'input_required';
 			} else {
@@ -501,13 +925,36 @@ class Content_Generation extends Abstract_Feature {
 			}
 
 			$sources[] = array(
-				'type'  => wp_http_validate_url( $line ) ? 'url' : 'text',
+				'type'  => $this->is_valid_source_url( $line ) ? 'url' : 'text',
 				'value' => $line,
 				'label' => '',
 			);
 		}
 
 		return $sources;
+	}
+
+	/**
+	 * Determines whether a string should be treated as a source URL.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $url The candidate URL.
+	 * @return bool Whether the string is a valid http(s) URL.
+	 */
+	private function is_valid_source_url( string $url ): bool {
+		$url = trim( $url );
+
+		if ( '' === $url ) {
+			return false;
+		}
+
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+
+		return in_array( strtolower( (string) $parts['scheme'] ), array( 'http', 'https' ), true );
 	}
 
 	/**

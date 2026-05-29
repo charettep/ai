@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file, per [the Ke
 
 ## [Unreleased] - TBD
 
+### Fixed
+- Generate Post and Generate Page now stream OpenAI Responses output directly into the draft preview and saved content.
+
 ## [1.0.1] - 2026-05-27
 ### Added
 - New helper functions that are used to determine if we have valid AI Connector credentials ([#603](https://github.com/WordPress/ai/pull/603)).

@@ -110,17 +110,17 @@ class Content_GenerationTest extends WP_UnitTestCase {
 		$sources = $this->invoke_private_method(
 			'parse_sources_from_textarea',
 			array(
-				"http://random-wpai-content-generation-8f31.local/source\nNot a URL but useful source text\n\nhttp://random-wpai-content-generation-8f31.local/second",
+				"https://example.com/source\nNot a URL but useful source text\n\nhttps://example.com/second",
 			)
 		);
 
 		$this->assertCount( 3, $sources );
 		$this->assertSame( 'url', $sources[0]['type'] );
-		$this->assertSame( 'http://random-wpai-content-generation-8f31.local/source', $sources[0]['value'] );
+		$this->assertSame( 'https://example.com/source', $sources[0]['value'] );
 		$this->assertSame( 'text', $sources[1]['type'] );
 		$this->assertSame( 'Not a URL but useful source text', $sources[1]['value'] );
 		$this->assertSame( 'url', $sources[2]['type'] );
-		$this->assertSame( 'http://random-wpai-content-generation-8f31.local/second', $sources[2]['value'] );
+		$this->assertSame( 'https://example.com/second', $sources[2]['value'] );
 	}
 
 	/**
@@ -134,6 +134,50 @@ class Content_GenerationTest extends WP_UnitTestCase {
 		$this->assertTrue( $this->invoke_private_method( 'is_supported_source_file_type', array( 'plain.unknown', 'text/plain' ) ) );
 		$this->assertFalse( $this->invoke_private_method( 'is_supported_source_file_type', array( 'image.png', 'image/png' ) ) );
 		$this->assertFalse( $this->invoke_private_method( 'is_supported_source_file_type', array( 'archive.zip', 'application/zip' ) ) );
+	}
+
+	/**
+	 * Test stream input building normalizes textarea and file sources.
+	 *
+	 * @since 1.0.0
+	 */
+	public function test_build_stream_input_merges_text_and_file_sources(): void {
+		$request = new \WP_REST_Request( 'POST', '/wpai/v1/content-generation/stream' );
+		$request->set_param( 'post_type', 'page' );
+		$request->set_param( 'title', 'Streamed draft' );
+		$request->set_param( 'prompt', 'Describe the project.' );
+		$request->set_param( 'keywords', 'alpha, beta, gamma' );
+		$request->set_param( 'tone', 'technical' );
+		$request->set_param( 'target_length', '850' );
+		$request->set_param( 'language', 'French' );
+		$request->set_param( 'system_instruction', 'Use concise language.' );
+		$request->set_param( 'max_output_tokens', '2048' );
+		$request->set_param( 'max_thinking_tokens', '512' );
+		$request->set_param( 'temperature', '0.4' );
+		$request->set_param( 'thinking_effort', 'low' );
+		$request->set_param(
+			'sources',
+			"https://example.com/source\nPlain source text"
+		);
+		$request->set_param(
+			'source_file_texts',
+			array(
+				array(
+					'label' => 'notes.md',
+					'value' => 'File note content',
+				),
+			)
+		);
+
+		$input = $this->invoke_private_method( 'build_stream_input', array( $request ) );
+
+		$this->assertSame( 'page', $input['post_type'] );
+		$this->assertSame( array( 'alpha', 'beta', 'gamma' ), $input['keywords'] );
+		$this->assertCount( 3, $input['sources'] );
+		$this->assertSame( 'url', $input['sources'][0]['type'] );
+		$this->assertSame( 'https://example.com/source', $input['sources'][0]['value'] );
+		$this->assertSame( 'text', $input['sources'][1]['type'] );
+		$this->assertSame( 'File note content', $input['sources'][2]['value'] );
 	}
 
 	/**

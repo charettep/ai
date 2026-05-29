@@ -127,7 +127,7 @@ class Content_GenerationTest extends WP_UnitTestCase {
 				array(
 					array(
 						'type'  => 'url',
-						'value' => 'http://random-wpai-content-generation-8f31.local/research',
+						'value' => 'https://example.com/research',
 						'label' => 'Research',
 					),
 					array(
@@ -146,7 +146,7 @@ class Content_GenerationTest extends WP_UnitTestCase {
 
 		$this->assertCount( 2, $sources );
 		$this->assertSame( 'url', $sources[0]['type'] );
-		$this->assertSame( 'http://random-wpai-content-generation-8f31.local/research', $sources[0]['value'] );
+		$this->assertSame( 'https://example.com/research', $sources[0]['value'] );
 		$this->assertSame( 'Research', $sources[0]['label'] );
 		$this->assertSame( 'text', $sources[1]['type'] );
 		$this->assertSame( "Source excerpt\nwith detail.", $sources[1]['value'] );
@@ -176,7 +176,7 @@ class Content_GenerationTest extends WP_UnitTestCase {
 					'sources'             => array(
 						array(
 							'type'  => 'url',
-							'value' => 'http://random-wpai-content-generation-8f31.local/source',
+							'value' => 'https://example.com/source',
 							'label' => 'Primary',
 						),
 						array(
@@ -197,7 +197,7 @@ class Content_GenerationTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Target output token budget: about 4096 tokens.', $prompt );
 		$this->assertStringContainsString( 'Target thinking token budget: about 1024 tokens.', $prompt );
 		$this->assertStringContainsString( 'Thinking effort: high.', $prompt );
-		$this->assertStringContainsString( '- Primary (url): http://random-wpai-content-generation-8f31.local/source', $prompt );
+		$this->assertStringContainsString( '- Primary (url): https://example.com/source', $prompt );
 		$this->assertStringContainsString( '- Note (text): Internal research note.', $prompt );
 	}
 

@@ -12,6 +12,7 @@ namespace WordPress\AI\Abilities\Content_Generation;
 use WP_Error;
 use WordPress\AI\Abstracts\Abstract_Ability;
 use WordPress\AI\Experiments\Content_Generation\Content_Generation as Content_Generation_Experiment;
+use WordPress\AiClient\Providers\Http\DTO\RequestOptions;
 
 // Exit if accessed directly.
 if ( ! defined( 'ABSPATH' ) ) {
@@ -78,6 +79,15 @@ class Content_Generation extends Abstract_Ability {
 	 * @var string
 	 */
 	protected const THINKING_EFFORT_DEFAULT = 'medium';
+
+	/**
+	 * The default HTTP request timeout for long-form content generation.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var int
+	 */
+	protected const REQUEST_TIMEOUT_DEFAULT = 300;
 
 	/**
 	 * The maximum number of continuation generations allowed.
@@ -222,6 +232,62 @@ class Content_Generation extends Abstract_Ability {
 	 * @since 1.0.0
 	 */
 	protected function execute_callback( $input ) {
+		$prepared = $this->prepare_generation_request( $input );
+
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
+
+		$data = $prepared['data'];
+		$this->set_runtime_time_limit( $data );
+
+		// Generate the initial draft.
+		$prompt_builder = $this->get_prompt_builder( $prepared['prompt'], $data );
+
+		if ( is_wp_error( $prompt_builder ) ) {
+			return $prompt_builder;
+		}
+
+		$result = $prompt_builder->generate_text();
+
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		$content = is_string( $result ) ? trim( $result ) : '';
+
+		if ( '' === $content ) {
+			return new WP_Error(
+				'no_results',
+				esc_html__( 'No content was generated.', 'ai' )
+			);
+		}
+
+		// Extend the draft toward the target length if needed.
+		$content = $this->maybe_continue( $content, $data );
+
+		// Sanitize the assembled HTML before returning it.
+		$content = wp_kses_post( $content );
+
+		if ( '' === trim( $content ) ) {
+			return new WP_Error(
+				'no_results',
+				esc_html__( 'No content was generated.', 'ai' )
+			);
+		}
+
+		return $content;
+	}
+
+	/**
+	 * Prepares normalized content generation data and prompt text.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param mixed $input Raw content generation input.
+	 * @return array{data: array<string, mixed>, prompt: string, system_instruction: string}|\WP_Error Prepared request data, or an error.
+	 */
+	public function prepare_generation_request( $input ) {
 		// Default arguments.
 		$args = wp_parse_args(
 			$input,
@@ -280,43 +346,11 @@ class Content_Generation extends Abstract_Ability {
 			'post_type'           => $post_type,
 		);
 
-		// Build the user-facing prompt and generate the initial draft.
-		$prompt_text    = $this->build_prompt( $data );
-		$prompt_builder = $this->get_prompt_builder( $prompt_text, $data );
-
-		if ( is_wp_error( $prompt_builder ) ) {
-			return $prompt_builder;
-		}
-
-		$result = $prompt_builder->generate_text();
-
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-
-		$content = is_string( $result ) ? trim( $result ) : '';
-
-		if ( '' === $content ) {
-			return new WP_Error(
-				'no_results',
-				esc_html__( 'No content was generated.', 'ai' )
-			);
-		}
-
-		// Extend the draft toward the target length if needed.
-		$content = $this->maybe_continue( $content, $data );
-
-		// Sanitize the assembled HTML before returning it.
-		$content = wp_kses_post( $content );
-
-		if ( '' === trim( $content ) ) {
-			return new WP_Error(
-				'no_results',
-				esc_html__( 'No content was generated.', 'ai' )
-			);
-		}
-
-		return $content;
+		return array(
+			'data'               => $data,
+			'prompt'             => $this->build_prompt( $data ),
+			'system_instruction' => $this->get_effective_system_instruction( $data ),
+		);
 	}
 
 	/**
@@ -476,7 +510,7 @@ class Content_Generation extends Abstract_Ability {
 		foreach ( $sources as $source ) {
 			if ( is_string( $source ) ) {
 				$source = array(
-					'type'  => wp_http_validate_url( $source ) ? 'url' : 'text',
+					'type'  => $this->is_valid_source_url( $source ) ? 'url' : 'text',
 					'value' => $source,
 					'label' => '',
 				);
@@ -491,10 +525,11 @@ class Content_Generation extends Abstract_Ability {
 			$label = isset( $source['label'] ) ? sanitize_text_field( (string) $source['label'] ) : '';
 
 			if ( 'url' === $type ) {
-				$value = esc_url_raw( $value );
-				if ( '' === $value || ! wp_http_validate_url( $value ) ) {
+				if ( ! $this->is_valid_source_url( $value ) ) {
 					continue;
 				}
+
+				$value = esc_url_raw( $value );
 			} else {
 				$type  = 'text';
 				$value = $this->sanitize_multiline_text( $value );
@@ -511,6 +546,29 @@ class Content_Generation extends Abstract_Ability {
 		}
 
 		return $clean;
+	}
+
+	/**
+	 * Determines whether a string should be treated as a source URL.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $url The candidate URL.
+	 * @return bool Whether the string is a valid http(s) URL.
+	 */
+	private function is_valid_source_url( string $url ): bool {
+		$url = trim( $url );
+
+		if ( '' === $url ) {
+			return false;
+		}
+
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+
+		return in_array( strtolower( (string) $parts['scheme'] ), array( 'http', 'https' ), true );
 	}
 
 	/**
@@ -724,8 +782,11 @@ class Content_Generation extends Abstract_Ability {
 	 */
 	private function get_prompt_builder( string $prompt, array $data ) {
 		$system_instruction = $this->get_effective_system_instruction( $data );
+		$request_options    = new RequestOptions();
+		$request_options->setTimeout( $this->get_request_timeout( $data ) );
 
 		$prompt_builder = wp_ai_client_prompt( $prompt )
+			->using_request_options( $request_options )
 			->using_system_instruction( $system_instruction )
 			->using_temperature( (float) $data['temperature'] );
 
@@ -739,6 +800,48 @@ class Content_Generation extends Abstract_Ability {
 			$prompt_builder,
 			esc_html__( 'Content generation failed. Please ensure you have a connected provider that supports text generation.', 'ai' )
 		);
+	}
+
+	/**
+	 * Returns the HTTP request timeout for content generation.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param array<string, mixed> $data The normalized generation data.
+	 * @return float Request timeout in seconds.
+	 */
+	private function get_request_timeout( array $data ): float {
+		/**
+		 * Filters the request timeout for content generation AI calls.
+		 *
+		 * @since 1.0.0
+		 *
+		 * @param int                  $timeout Timeout in seconds.
+		 * @param array<string, mixed> $data    Normalized generation data.
+		 */
+		$timeout = apply_filters( 'wpai_content_generation_request_timeout', self::REQUEST_TIMEOUT_DEFAULT, $data );
+
+		if ( ! is_numeric( $timeout ) ) {
+			return (float) self::REQUEST_TIMEOUT_DEFAULT;
+		}
+
+		return (float) min( 600, max( 30, (float) $timeout ) );
+	}
+
+	/**
+	 * Gives long-running content generation requests enough PHP execution time.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param array<string, mixed> $data The normalized generation data.
+	 */
+	private function set_runtime_time_limit( array $data ): void {
+		if ( ! function_exists( 'set_time_limit' ) ) {
+			return;
+		}
+
+		$time_limit = (int) $this->get_request_timeout( $data ) + 30;
+		set_time_limit( $time_limit );
 	}
 
 	/**
