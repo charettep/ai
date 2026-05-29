@@ -241,7 +241,7 @@ class Content_Generation extends Abstract_Feature {
 		$this->maybe_render_notice();
 
 		?>
-		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data">
 			<input type="hidden" name="action" value="<?php echo esc_attr( self::FORM_ACTION ); ?>" />
 			<input type="hidden" name="post_type" value="<?php echo esc_attr( $post_type ); ?>" />
 			<?php wp_nonce_field( self::FORM_ACTION, 'wpai_nonce' ); ?>
@@ -296,6 +296,72 @@ class Content_Generation extends Abstract_Feature {
 							<input name="target_length" type="number" id="wpai-target-length" class="small-text" min="0" step="1" value="900" />
 						</td>
 					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-language"><?php esc_html_e( 'Output language', 'ai' ); ?></label>
+						</th>
+						<td>
+							<input name="language" type="text" id="wpai-language" class="regular-text" value="<?php echo esc_attr__( 'English', 'ai' ); ?>" />
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-system-instruction"><?php esc_html_e( 'System instructions', 'ai' ); ?></label>
+						</th>
+						<td>
+							<textarea name="system_instruction" id="wpai-system-instruction" class="large-text code" rows="8"></textarea>
+							<p class="description"><?php esc_html_e( 'Optional. Leave blank to use the default WordPress content writer instructions.', 'ai' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-sources"><?php esc_html_e( 'Sources', 'ai' ); ?></label>
+						</th>
+						<td>
+							<textarea name="sources" id="wpai-sources" class="large-text" rows="4"></textarea>
+							<p class="description"><?php esc_html_e( 'Optional. Add one URL or short text source per line.', 'ai' ); ?></p>
+							<input name="source_files[]" type="file" id="wpai-source-files" multiple />
+							<p class="description"><?php esc_html_e( 'Optional. Upload text, Markdown, CSV, JSON, XML, or HTML files as source material.', 'ai' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-max-output-tokens"><?php esc_html_e( 'Target output tokens', 'ai' ); ?></label>
+						</th>
+						<td>
+							<input name="max_output_tokens" type="number" id="wpai-max-output-tokens" class="small-text" min="0" step="1" value="0" />
+							<p class="description"><?php esc_html_e( 'Optional. 0 lets the configured model choose its normal output budget.', 'ai' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-max-thinking-tokens"><?php esc_html_e( 'Target thinking tokens', 'ai' ); ?></label>
+						</th>
+						<td>
+							<input name="max_thinking_tokens" type="number" id="wpai-max-thinking-tokens" class="small-text" min="0" step="1" value="0" />
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-temperature"><?php esc_html_e( 'Temperature', 'ai' ); ?></label>
+						</th>
+						<td>
+							<input name="temperature" type="number" id="wpai-temperature" class="small-text" min="0" max="2" step="0.1" value="0.7" />
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<label for="wpai-thinking-effort"><?php esc_html_e( 'Thinking effort', 'ai' ); ?></label>
+						</th>
+						<td>
+							<select name="thinking_effort" id="wpai-thinking-effort">
+								<option value="none"><?php esc_html_e( 'None', 'ai' ); ?></option>
+								<option value="low"><?php esc_html_e( 'Low', 'ai' ); ?></option>
+								<option value="medium" selected><?php esc_html_e( 'Medium', 'ai' ); ?></option>
+								<option value="high"><?php esc_html_e( 'High', 'ai' ); ?></option>
+							</select>
+						</td>
+					</tr>
 				</tbody>
 			</table>
 
@@ -323,10 +389,17 @@ class Content_Generation extends Abstract_Feature {
 		}
 
 		// Sanitize the inputs.
-		$title         = isset( $_POST['title'] ) ? sanitize_text_field( wp_unslash( $_POST['title'] ) ) : '';
-		$prompt        = isset( $_POST['prompt'] ) ? sanitize_textarea_field( wp_unslash( $_POST['prompt'] ) ) : '';
-		$tone          = isset( $_POST['tone'] ) ? sanitize_text_field( wp_unslash( $_POST['tone'] ) ) : 'professional';
-		$target_length = isset( $_POST['target_length'] ) ? absint( wp_unslash( $_POST['target_length'] ) ) : 900;
+		$title               = isset( $_POST['title'] ) ? sanitize_text_field( wp_unslash( $_POST['title'] ) ) : '';
+		$prompt              = isset( $_POST['prompt'] ) ? sanitize_textarea_field( wp_unslash( $_POST['prompt'] ) ) : '';
+		$tone                = isset( $_POST['tone'] ) ? sanitize_text_field( wp_unslash( $_POST['tone'] ) ) : 'professional';
+		$target_length       = isset( $_POST['target_length'] ) ? absint( wp_unslash( $_POST['target_length'] ) ) : 900;
+		$language            = isset( $_POST['language'] ) ? sanitize_text_field( wp_unslash( $_POST['language'] ) ) : 'English';
+		$system_instruction  = isset( $_POST['system_instruction'] ) ? sanitize_textarea_field( wp_unslash( $_POST['system_instruction'] ) ) : '';
+		$max_output_tokens   = isset( $_POST['max_output_tokens'] ) ? absint( wp_unslash( $_POST['max_output_tokens'] ) ) : 0;
+		$max_thinking_tokens = isset( $_POST['max_thinking_tokens'] ) ? absint( wp_unslash( $_POST['max_thinking_tokens'] ) ) : 0;
+		$temperature_raw     = isset( $_POST['temperature'] ) ? sanitize_text_field( wp_unslash( $_POST['temperature'] ) ) : '';
+		$temperature         = is_numeric( $temperature_raw ) ? (float) $temperature_raw : 0.7;
+		$thinking_effort     = isset( $_POST['thinking_effort'] ) ? sanitize_key( wp_unslash( $_POST['thinking_effort'] ) ) : 'medium';
 
 		$keywords_raw = isset( $_POST['keywords'] ) ? sanitize_text_field( wp_unslash( $_POST['keywords'] ) ) : '';
 		$keywords     = array();
@@ -341,13 +414,25 @@ class Content_Generation extends Abstract_Feature {
 			}
 		}
 
+		$sources = $this->parse_sources_from_textarea(
+			isset( $_POST['sources'] ) ? sanitize_textarea_field( wp_unslash( $_POST['sources'] ) ) : ''
+		);
+		$sources = array_merge( $sources, $this->get_uploaded_file_sources() );
+
 		$input = array(
-			'title'         => $title,
-			'prompt'        => $prompt,
-			'keywords'      => $keywords,
-			'tone'          => $tone,
-			'target_length' => $target_length,
-			'post_type'     => $post_type,
+			'title'               => $title,
+			'prompt'              => $prompt,
+			'keywords'            => $keywords,
+			'tone'                => $tone,
+			'target_length'       => $target_length,
+			'language'            => $language,
+			'system_instruction'  => $system_instruction,
+			'max_output_tokens'   => $max_output_tokens,
+			'max_thinking_tokens' => $max_thinking_tokens,
+			'temperature'         => $temperature,
+			'thinking_effort'     => $thinking_effort,
+			'sources'             => $sources,
+			'post_type'           => $post_type,
 		);
 
 		$ability = wp_get_ability( 'ai/' . $this->get_id() );
@@ -391,6 +476,115 @@ class Content_Generation extends Abstract_Feature {
 		// The draft opening in the block editor serves as the success confirmation.
 		wp_safe_redirect( admin_url( 'post.php?post=' . $new_id . '&action=edit' ) );
 		exit;
+	}
+
+	/**
+	 * Parses source lines from the admin textarea.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $sources_text Raw source textarea text.
+	 * @return array<int, array{type: string, value: string, label: string}> Parsed sources.
+	 */
+	private function parse_sources_from_textarea( string $sources_text ): array {
+		$sources = array();
+		$lines   = preg_split( '/\R+/', $sources_text );
+
+		if ( ! is_array( $lines ) ) {
+			return $sources;
+		}
+
+		foreach ( $lines as $line ) {
+			$line = trim( $line );
+			if ( '' === $line ) {
+				continue;
+			}
+
+			$sources[] = array(
+				'type'  => wp_http_validate_url( $line ) ? 'url' : 'text',
+				'value' => $line,
+				'label' => '',
+			);
+		}
+
+		return $sources;
+	}
+
+	/**
+	 * Reads supported uploaded source files into source text entries.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @return array<int, array{type: string, value: string, label: string}> Uploaded file sources.
+	 */
+	private function get_uploaded_file_sources(): array {
+		// Nonce and capability checks are completed in handle_form_submit() before this method is called.
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		if ( empty( $_FILES['source_files'] ) || ! is_array( $_FILES['source_files'] ) ) {
+			return array();
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- File metadata is sanitized per field below.
+		$files   = $_FILES['source_files'];
+		$sources = array();
+		$count   = isset( $files['name'] ) && is_array( $files['name'] ) ? count( $files['name'] ) : 0;
+
+		for ( $index = 0; $index < $count; ++$index ) {
+			$error = isset( $files['error'][ $index ] ) ? (int) $files['error'][ $index ] : UPLOAD_ERR_NO_FILE;
+			if ( UPLOAD_ERR_OK !== $error ) {
+				continue;
+			}
+
+			$name     = isset( $files['name'][ $index ] ) ? sanitize_file_name( (string) $files['name'][ $index ] ) : '';
+			$tmp_name = isset( $files['tmp_name'][ $index ] ) ? (string) $files['tmp_name'][ $index ] : '';
+			$size     = isset( $files['size'][ $index ] ) ? (int) $files['size'][ $index ] : 0;
+			$type     = isset( $files['type'][ $index ] ) ? sanitize_mime_type( (string) $files['type'][ $index ] ) : '';
+
+			if ( '' === $tmp_name || ! is_uploaded_file( $tmp_name ) || $size <= 0 || $size > 1024 * 1024 ) {
+				continue;
+			}
+
+			if ( ! $this->is_supported_source_file_type( $name, $type ) ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- Uploaded temp file is local.
+			$content = file_get_contents( $tmp_name );
+			if ( ! is_string( $content ) || '' === trim( $content ) ) {
+				continue;
+			}
+
+			$sources[] = array(
+				'type'  => 'text',
+				'value' => sprintf(
+					"Uploaded source file: %s\n\n%s",
+					$name,
+					wp_check_invalid_utf8( $content )
+				),
+				'label' => $name,
+			);
+		}
+
+		return $sources;
+	}
+
+	/**
+	 * Checks whether an uploaded file can be read as source text.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $name File name.
+	 * @param string $type Browser-reported MIME type.
+	 * @return bool Whether the file type is supported.
+	 */
+	private function is_supported_source_file_type( string $name, string $type ): bool {
+		$extension = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
+
+		if ( in_array( $extension, array( 'txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'htm' ), true ) ) {
+			return true;
+		}
+
+		return 0 === strpos( $type, 'text/' ) || in_array( $type, array( 'application/json', 'application/xml' ), true );
 	}
 
 	/**

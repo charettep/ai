@@ -53,6 +53,33 @@ class Content_Generation extends Abstract_Ability {
 	protected const POST_TYPE_DEFAULT = 'post';
 
 	/**
+	 * The default output language.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var string
+	 */
+	protected const LANGUAGE_DEFAULT = 'English';
+
+	/**
+	 * The default model temperature.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var float
+	 */
+	protected const TEMPERATURE_DEFAULT = 0.7;
+
+	/**
+	 * The default thinking effort.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @var string
+	 */
+	protected const THINKING_EFFORT_DEFAULT = 'medium';
+
+	/**
 	 * The maximum number of continuation generations allowed.
 	 *
 	 * @since 1.0.0
@@ -88,35 +115,86 @@ class Content_Generation extends Abstract_Ability {
 		return array(
 			'type'       => 'object',
 			'properties' => array(
-				'title'         => array(
+				'title'               => array(
 					'type'              => 'string',
 					'sanitize_callback' => 'sanitize_text_field',
 					'description'       => esc_html__( 'The title of the post or page to generate content for.', 'ai' ),
 				),
-				'prompt'        => array(
+				'prompt'              => array(
 					'type'              => 'string',
 					'sanitize_callback' => 'sanitize_textarea_field',
 					'description'       => esc_html__( 'A brief describing the content that should be generated.', 'ai' ),
 				),
-				'keywords'      => array(
+				'keywords'            => array(
 					'type'        => 'array',
 					'items'       => array(
 						'type' => 'string',
 					),
 					'description' => esc_html__( 'Focus keywords to weave into the generated content.', 'ai' ),
 				),
-				'tone'          => array(
+				'tone'                => array(
 					'type'        => 'string',
 					'enum'        => array( 'professional', 'casual', 'friendly', 'authoritative', 'technical' ),
 					'default'     => self::TONE_DEFAULT,
 					'description' => esc_html__( 'The tone of voice to use for the generated content.', 'ai' ),
 				),
-				'target_length' => array(
+				'target_length'       => array(
 					'type'        => 'integer',
 					'default'     => self::TARGET_LENGTH_DEFAULT,
 					'description' => esc_html__( 'The approximate target length of the generated content, in words.', 'ai' ),
 				),
-				'post_type'     => array(
+				'language'            => array(
+					'type'              => 'string',
+					'default'           => self::LANGUAGE_DEFAULT,
+					'sanitize_callback' => 'sanitize_text_field',
+					'description'       => esc_html__( 'The language to use for generated output.', 'ai' ),
+				),
+				'system_instruction'  => array(
+					'type'              => 'string',
+					'sanitize_callback' => 'sanitize_textarea_field',
+					'description'       => esc_html__( 'Optional system instructions to use instead of the default content generation instructions.', 'ai' ),
+				),
+				'max_output_tokens'   => array(
+					'type'        => 'integer',
+					'default'     => 0,
+					'description' => esc_html__( 'Optional maximum output token budget for compatible providers.', 'ai' ),
+				),
+				'max_thinking_tokens' => array(
+					'type'        => 'integer',
+					'default'     => 0,
+					'description' => esc_html__( 'Optional target thinking token budget for compatible reasoning models.', 'ai' ),
+				),
+				'temperature'         => array(
+					'type'        => 'number',
+					'default'     => self::TEMPERATURE_DEFAULT,
+					'description' => esc_html__( 'Temperature to use for generation, from 0.0 to 2.0.', 'ai' ),
+				),
+				'thinking_effort'     => array(
+					'type'        => 'string',
+					'enum'        => array( 'none', 'low', 'medium', 'high' ),
+					'default'     => self::THINKING_EFFORT_DEFAULT,
+					'description' => esc_html__( 'Desired thinking effort for compatible reasoning models.', 'ai' ),
+				),
+				'sources'             => array(
+					'type'        => 'array',
+					'items'       => array(
+						'type'       => 'object',
+						'properties' => array(
+							'type'  => array(
+								'type' => 'string',
+								'enum' => array( 'url', 'text' ),
+							),
+							'value' => array(
+								'type' => 'string',
+							),
+							'label' => array(
+								'type' => 'string',
+							),
+						),
+					),
+					'description' => esc_html__( 'Optional source URLs or text excerpts to consider during generation.', 'ai' ),
+				),
+				'post_type'           => array(
 					'type'        => 'string',
 					'enum'        => array( 'post', 'page' ),
 					'default'     => self::POST_TYPE_DEFAULT,
@@ -148,21 +226,35 @@ class Content_Generation extends Abstract_Ability {
 		$args = wp_parse_args(
 			$input,
 			array(
-				'title'         => '',
-				'prompt'        => '',
-				'keywords'      => array(),
-				'tone'          => self::TONE_DEFAULT,
-				'target_length' => self::TARGET_LENGTH_DEFAULT,
-				'post_type'     => self::POST_TYPE_DEFAULT,
+				'title'               => '',
+				'prompt'              => '',
+				'keywords'            => array(),
+				'tone'                => self::TONE_DEFAULT,
+				'target_length'       => self::TARGET_LENGTH_DEFAULT,
+				'language'            => self::LANGUAGE_DEFAULT,
+				'system_instruction'  => '',
+				'max_output_tokens'   => 0,
+				'max_thinking_tokens' => 0,
+				'temperature'         => self::TEMPERATURE_DEFAULT,
+				'thinking_effort'     => self::THINKING_EFFORT_DEFAULT,
+				'sources'             => array(),
+				'post_type'           => self::POST_TYPE_DEFAULT,
 			)
 		);
 
-		$title         = is_string( $args['title'] ) ? trim( $args['title'] ) : '';
-		$prompt        = is_string( $args['prompt'] ) ? trim( $args['prompt'] ) : '';
-		$tone          = $this->sanitize_tone( (string) $args['tone'] );
-		$target_length = max( 0, (int) $args['target_length'] );
-		$post_type     = 'page' === $args['post_type'] ? 'page' : 'post';
-		$keywords      = $this->sanitize_keywords( $args['keywords'] );
+		$title               = is_string( $args['title'] ) ? trim( $args['title'] ) : '';
+		$prompt              = is_string( $args['prompt'] ) ? trim( $args['prompt'] ) : '';
+		$tone                = $this->sanitize_tone( (string) $args['tone'] );
+		$target_length       = max( 0, (int) $args['target_length'] );
+		$language            = $this->sanitize_language( (string) $args['language'] );
+		$system_instruction  = $this->sanitize_multiline_text( (string) $args['system_instruction'] );
+		$max_output_tokens   = max( 0, (int) $args['max_output_tokens'] );
+		$max_thinking_tokens = max( 0, (int) $args['max_thinking_tokens'] );
+		$temperature         = $this->sanitize_temperature( $args['temperature'] );
+		$thinking_effort     = $this->sanitize_thinking_effort( (string) $args['thinking_effort'] );
+		$post_type           = 'page' === $args['post_type'] ? 'page' : 'post';
+		$keywords            = $this->sanitize_keywords( $args['keywords'] );
+		$sources             = $this->sanitize_sources( $args['sources'] );
 
 		// At least a title or a brief is required to generate content.
 		if ( '' === $title && '' === $prompt ) {
@@ -173,12 +265,19 @@ class Content_Generation extends Abstract_Ability {
 		}
 
 		$data = array(
-			'title'         => $title,
-			'prompt'        => $prompt,
-			'keywords'      => $keywords,
-			'tone'          => $tone,
-			'target_length' => $target_length,
-			'post_type'     => $post_type,
+			'title'               => $title,
+			'prompt'              => $prompt,
+			'keywords'            => $keywords,
+			'tone'                => $tone,
+			'target_length'       => $target_length,
+			'language'            => $language,
+			'system_instruction'  => $system_instruction,
+			'max_output_tokens'   => $max_output_tokens,
+			'max_thinking_tokens' => $max_thinking_tokens,
+			'temperature'         => $temperature,
+			'thinking_effort'     => $thinking_effort,
+			'sources'             => $sources,
+			'post_type'           => $post_type,
 		);
 
 		// Build the user-facing prompt and generate the initial draft.
@@ -267,6 +366,66 @@ class Content_Generation extends Abstract_Ability {
 	}
 
 	/**
+	 * Sanitizes the requested output language.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $language The requested language.
+	 * @return string A clean language label.
+	 */
+	private function sanitize_language( string $language ): string {
+		$language = sanitize_text_field( $language );
+
+		return '' === $language ? self::LANGUAGE_DEFAULT : $language;
+	}
+
+	/**
+	 * Sanitizes freeform multiline text.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $text The raw text.
+	 * @return string The sanitized text.
+	 */
+	private function sanitize_multiline_text( string $text ): string {
+		$text = sanitize_textarea_field( $text );
+		$text = (string) preg_replace( "/\r\n?/", "\n", $text );
+
+		return trim( $text );
+	}
+
+	/**
+	 * Sanitizes the model temperature.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param mixed $temperature The raw temperature.
+	 * @return float A temperature from 0.0 to 2.0.
+	 */
+	private function sanitize_temperature( $temperature ): float {
+		if ( ! is_numeric( $temperature ) ) {
+			return self::TEMPERATURE_DEFAULT;
+		}
+
+		return min( 2.0, max( 0.0, (float) $temperature ) );
+	}
+
+	/**
+	 * Sanitizes the requested thinking effort.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $thinking_effort The requested thinking effort.
+	 * @return string A supported thinking effort.
+	 */
+	private function sanitize_thinking_effort( string $thinking_effort ): string {
+		$allowed         = array( 'none', 'low', 'medium', 'high' );
+		$thinking_effort = sanitize_key( $thinking_effort );
+
+		return in_array( $thinking_effort, $allowed, true ) ? $thinking_effort : self::THINKING_EFFORT_DEFAULT;
+	}
+
+	/**
 	 * Sanitizes the keywords input into a clean list of strings.
 	 *
 	 * @since 1.0.0
@@ -294,6 +453,95 @@ class Content_Generation extends Abstract_Ability {
 		}
 
 		return $clean;
+	}
+
+	/**
+	 * Sanitizes source URLs and source text excerpts.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param mixed $sources The raw sources input.
+	 * @return array<int, array{type: string, value: string, label: string}> The sanitized sources.
+	 */
+	private function sanitize_sources( $sources ): array {
+		if ( is_string( $sources ) ) {
+			$sources = $this->parse_sources_textarea( $sources );
+		}
+
+		if ( ! is_array( $sources ) ) {
+			return array();
+		}
+
+		$clean = array();
+		foreach ( $sources as $source ) {
+			if ( is_string( $source ) ) {
+				$source = array(
+					'type'  => wp_http_validate_url( $source ) ? 'url' : 'text',
+					'value' => $source,
+					'label' => '',
+				);
+			}
+
+			if ( ! is_array( $source ) ) {
+				continue;
+			}
+
+			$type  = isset( $source['type'] ) ? sanitize_key( (string) $source['type'] ) : 'text';
+			$value = isset( $source['value'] ) ? trim( (string) $source['value'] ) : '';
+			$label = isset( $source['label'] ) ? sanitize_text_field( (string) $source['label'] ) : '';
+
+			if ( 'url' === $type ) {
+				$value = esc_url_raw( $value );
+				if ( '' === $value || ! wp_http_validate_url( $value ) ) {
+					continue;
+				}
+			} else {
+				$type  = 'text';
+				$value = $this->sanitize_multiline_text( $value );
+				if ( '' === $value ) {
+					continue;
+				}
+			}
+
+			$clean[] = array(
+				'type'  => $type,
+				'value' => $value,
+				'label' => $label,
+			);
+		}
+
+		return $clean;
+	}
+
+	/**
+	 * Parses a textarea of sources into source items.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param string $sources_text Raw textarea text.
+	 * @return array<int, array{type: string, value: string, label: string}> Parsed sources.
+	 */
+	private function parse_sources_textarea( string $sources_text ): array {
+		$items = array();
+		$lines = preg_split( '/\R+/', $sources_text );
+		if ( ! is_array( $lines ) ) {
+			return $items;
+		}
+
+		foreach ( $lines as $line ) {
+			$line = trim( $line );
+			if ( '' === $line ) {
+				continue;
+			}
+
+			$items[] = array(
+				'type'  => wp_http_validate_url( $line ) ? 'url' : 'text',
+				'value' => $line,
+				'label' => '',
+			);
+		}
+
+		return $items;
 	}
 
 	/**
@@ -325,9 +573,27 @@ class Content_Generation extends Abstract_Ability {
 		}
 
 		$lines[] = 'Tone: ' . $data['tone'] . '.';
+		$lines[] = 'Language: ' . $data['language'] . '.';
 
 		if ( $data['target_length'] > 0 ) {
 			$lines[] = 'Target length: about ' . $data['target_length'] . ' words.';
+		}
+
+		if ( $data['max_output_tokens'] > 0 ) {
+			$lines[] = 'Target output token budget: about ' . $data['max_output_tokens'] . ' tokens.';
+		}
+
+		if ( $data['max_thinking_tokens'] > 0 ) {
+			$lines[] = 'Target thinking token budget: about ' . $data['max_thinking_tokens'] . ' tokens.';
+		}
+
+		if ( 'none' !== $data['thinking_effort'] ) {
+			$lines[] = 'Thinking effort: ' . $data['thinking_effort'] . '.';
+		}
+
+		$sources_prompt = $this->format_sources_for_prompt( $data );
+		if ( '' !== $sources_prompt ) {
+			$lines[] = $sources_prompt;
 		}
 
 		return implode( "\n", $lines );
@@ -423,7 +689,7 @@ class Content_Generation extends Abstract_Ability {
 		return implode(
 			"\n",
 			array(
-				sprintf( 'Continue the same WordPress %s seamlessly in English.', $data['post_type'] ),
+				sprintf( 'Continue the same WordPress %1$s seamlessly in %2$s.', $data['post_type'], $data['language'] ),
 				'',
 				'Title: ' . $title,
 				'Tone: ' . $data['tone'],
@@ -457,9 +723,15 @@ class Content_Generation extends Abstract_Ability {
 	 * @return \WP_AI_Client_Prompt_Builder|\WP_Error The prompt builder, or a WP_Error on failure.
 	 */
 	private function get_prompt_builder( string $prompt, array $data ) {
+		$system_instruction = $this->get_effective_system_instruction( $data );
+
 		$prompt_builder = wp_ai_client_prompt( $prompt )
-			->using_system_instruction( $this->get_system_instruction( 'system-instruction.php', $data ) )
-			->using_temperature( 0.7 );
+			->using_system_instruction( $system_instruction )
+			->using_temperature( (float) $data['temperature'] );
+
+		if ( $data['max_output_tokens'] > 0 && is_object( $prompt_builder ) && method_exists( $prompt_builder, 'using_max_tokens' ) ) {
+			$prompt_builder->using_max_tokens( (int) $data['max_output_tokens'] );
+		}
 
 		$prompt_builder = $this->set_provider_model_preference( $prompt_builder, Content_Generation_Experiment::class );
 
@@ -467,5 +739,53 @@ class Content_Generation extends Abstract_Ability {
 			$prompt_builder,
 			esc_html__( 'Content generation failed. Please ensure you have a connected provider that supports text generation.', 'ai' )
 		);
+	}
+
+	/**
+	 * Returns the configured system instruction, preserving guidelines and filters.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param array<string, mixed> $data The normalized generation data.
+	 * @return string The effective system instruction.
+	 */
+	private function get_effective_system_instruction( array $data ): string {
+		if ( '' === $data['system_instruction'] ) {
+			return $this->get_system_instruction( 'system-instruction.php', $data );
+		}
+
+		$system_instruction = $data['system_instruction'];
+		$guidelines         = $this->get_guidelines_for_prompt();
+
+		if ( $guidelines ) {
+			$system_instruction .= "\n\n" . 'The following guidelines represent the site&#039;s editorial standards. Apply them where relevant. Do not fabricate content to satisfy guidelines. If guidelines conflict with the input, prioritize accuracy.';
+			$system_instruction .= "\n\n" . $guidelines;
+		}
+
+		/** This mirrors Abstract_Ability::get_system_instruction() for per-run custom instructions. */
+		return apply_filters( 'wpai_system_instruction', $system_instruction, $this->get_name(), $data );
+	}
+
+	/**
+	 * Formats source references for the model prompt.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param array<string, mixed> $data The normalized generation data.
+	 * @return string Prompt-ready source guidance.
+	 */
+	private function format_sources_for_prompt( array $data ): string {
+		$lines = array();
+
+		foreach ( $data['sources'] as $index => $source ) {
+			$label   = '' !== $source['label'] ? $source['label'] : sprintf( 'Source %d', $index + 1 );
+			$lines[] = sprintf( '- %1$s (%2$s): %3$s', $label, $source['type'], $source['value'] );
+		}
+
+		if ( empty( $lines ) ) {
+			return '';
+		}
+
+		return "Sources to consider:\n" . implode( "\n", $lines );
 	}
 }

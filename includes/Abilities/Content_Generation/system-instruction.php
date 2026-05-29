@@ -11,10 +11,14 @@ defined( 'ABSPATH' ) || exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 
 // Resolve the variables exposed via $data, applying sane defaults.
-$ci_post_type     = isset( $post_type ) && 'page' === $post_type ? 'page' : 'post';
-$ci_title         = isset( $title ) && is_string( $title ) ? trim( $title ) : '';
-$ci_tone          = isset( $tone ) && is_string( $tone ) && '' !== $tone ? $tone : 'professional';
-$ci_target_length = isset( $target_length ) ? (int) $target_length : 0;
+$ci_post_type           = isset( $post_type ) && 'page' === $post_type ? 'page' : 'post';
+$ci_title               = isset( $title ) && is_string( $title ) ? trim( $title ) : '';
+$ci_tone                = isset( $tone ) && is_string( $tone ) && '' !== $tone ? $tone : 'professional';
+$ci_target_length       = isset( $target_length ) ? (int) $target_length : 0;
+$ci_language            = isset( $language ) && is_string( $language ) && '' !== trim( $language ) ? trim( $language ) : 'English';
+$ci_max_output_tokens   = isset( $max_output_tokens ) ? (int) $max_output_tokens : 0;
+$ci_max_thinking_tokens = isset( $max_thinking_tokens ) ? (int) $max_thinking_tokens : 0;
+$ci_thinking_effort     = isset( $thinking_effort ) && is_string( $thinking_effort ) ? trim( $thinking_effort ) : 'medium';
 
 // Normalize the keywords into a comma-separated list.
 $ci_keywords = array();
@@ -52,12 +56,33 @@ Generation budget rules:
 BUDGET;
 }
 
+if ( $ci_max_output_tokens > 0 || $ci_max_thinking_tokens > 0 || 'none' !== $ci_thinking_effort ) {
+	if ( '' === $ci_budget ) {
+		$ci_budget = "\n\nGeneration budget rules:";
+	}
+
+	$ci_budget .= "\n- Use generation budgets intentionally.";
+
+	if ( $ci_max_output_tokens > 0 ) {
+		$ci_budget .= "\n- Target output token usage: about {$ci_max_output_tokens} tokens. Use the budget efficiently and do not pad.";
+	}
+
+	if ( $ci_max_thinking_tokens > 0 ) {
+		$ci_budget .= "\n- Target thinking token usage: about {$ci_max_thinking_tokens} tokens where the selected model supports reasoning budgets.";
+	}
+
+	if ( 'none' !== $ci_thinking_effort ) {
+		$ci_budget .= "\n- Thinking effort: {$ci_thinking_effort}. Apply that level of planning before writing the final answer.";
+	}
+}
+
 // phpcs:ignore Squiz.PHP.Heredoc.NotAllowed, PluginCheck.CodeAnalysis.Heredoc.NotAllowed
 return <<<INSTRUCTION
-You are an expert WordPress content writer. Write a complete, publication-ready WordPress {$ci_post_type} in English.
+You are an expert WordPress content writer. Write a complete, publication-ready WordPress {$ci_post_type} in {$ci_language}.
 
 Title: {$ci_title_text}
 Tone: {$ci_tone}
+Language: {$ci_language}
 {$ci_keywords_line}
 {$ci_brief_line}
 Target length: about {$ci_target_length} words.
